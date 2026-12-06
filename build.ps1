@@ -137,6 +137,7 @@ try {
     $notices = @(
         Get-Content 'assets\Whisper-LICENSE.txt' -Raw
         Get-Content 'assets\Vulkan-Headers-LICENSE.txt' -Raw
+        "Earshot`r`n$(Get-Content 'assets\Earshot-LICENSE-MIT.txt' -Raw)"
     )
     if ($Cuda) {
         $notices += Get-Content (Join-Path $cudaRoot 'cuda_cudart-windows-x86_64-11.8.89-archive\LICENSE') -Raw

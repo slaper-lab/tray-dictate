@@ -6,19 +6,45 @@ through `whisper-rs`. Standard dictation needs no Python installation, GPU,
 account, or network connection.
 
 1. Run **`dist\tray-dictate.exe`** from the supplied folder. The single **Settings**
-   window contains the processor, model, language and global shortcut. Save or
+   window contains the processor, model, language, and both global shortcuts. Save or
    close it; click the tray icon (under **^** if hidden) to reopen it.
-2. Click a text field and tap your shortcut (default
-   **Ctrl+Alt+Space**). A caption strip shows a live draft as you speak without
+2. Click a text field and press **Append** (default **Ctrl+Alt+Space**) to keep
+   dictating into the current message, or **New dictation** (default
+   **Ctrl+Alt+Shift+Space**) to start a separate message.
+   The popup shows a live draft and a scrolling microphone waveform without
    taking keyboard focus. Words can change as more audio arrives.
-3. Tap the same shortcut to finish. The text appears in the **Voice input** popup
-   and is copied to the clipboard automatically. If the original window still has
-   focus, the text is also typed there once.
-4. Edit the text in the popup if needed. **Copy** copies it and closes the popup.
-   **Add voice** records more speech and appends it. **Regenerate** decodes the same
-   recording again. **Translate** translates the text into the language set in
-   Settings. **Show transcript** in the tray menu reopens the popup, and **Open
-   history** shows every saved result.
+3. Recording finishes after **5 seconds of silence** following speech by default.
+   Either shortcut or the popup’s **Finish** button stops the microphone and
+   pauses voice activation while Whisper finishes the take. Press a shortcut
+   again to start recording immediately, even if the previous take is still being
+   transcribed.
+   If the original window still has focus after a shortcut-started take, the new
+   speech is typed there once. The clipboard changes only when you use **Copy**.
+4. Edit the text in the popup. **Ctrl+S** saves that version when history is
+   enabled. **Copy** copies the text and closes the popup. Press **Esc** or click
+   the **Esc** button to close it. Clicking away also hides it. Use either
+   dictation shortcut to bring it back; Tray Dictate stays in the notification
+   area and has no taskbar or Alt+Tab entry.
+5. **Add voice** also appends; **New dictation** in Settings or the tray starts a
+   separate message. **Regenerate** decodes the latest recording again.
+   **Translate** uses the language set in Settings.
+
+At the top of **Settings**, use **Dictation → Auto-stop after silence** to enter
+the number of seconds or adjust it with the arrows. Use `0` to turn automatic
+stopping off. When enabled, a take with no speech is discarded after 15 seconds.
+Enable **Voice activation in popup** to start appending by speaking while the
+popup is visible, even when the text editor has focus. Use the tray’s
+**Show transcript** to open it before the first take. Voice activation pauses when
+the popup is hidden, minimized, or covered, and when History or Settings is open.
+After each pause, the microphone listens for the next phrase while Whisper
+transcribes the previous one. Results append in recording order. If four takes
+are pending, automatic listening pauses until Whisper makes room. A hotkey can
+still start a manual take. While waiting for speech, either dictation shortcut
+pauses listening. Press it again to record manually or reopen from the tray to
+resume automatic listening.
+The popup also stops waiting after 15 seconds without speech. **Esc** cancels the
+take still being recorded. Clicking away finishes that take in the background
+and stops listening for the next one.
 
 ### Audio enhancement, debug playback and history
 
@@ -40,10 +66,13 @@ original microphone audio, and enhancement runs after you stop speaking.
 Audio playback is for debugging only. Turn on **Debug audio playback** in Settings;
 the tray menu then shows **Debug audio...** for each stage of the current take.
 
-Every transcription, regeneration and translation is appended to
+When **Enable transcript history** is on, every transcription, regeneration,
+translation and manual save is appended to
 `%APPDATA%\TrayDictate\history.jsonl`, one JSON object per line with the time,
-action, language and text. **Open history** in the tray menu opens it. The app
-never deletes this file; delete it to clear the history.
+action, language and text. **History** in the popup or Settings opens a searchable
+window with full-text previews and **Copy transcript**. Turning history off
+disables these controls and new saves. Existing entries are available again when
+you re-enable history.
 
 Translation uses an offline CTranslate2 build of Meta's M2M-100 418M model (MIT),
 installed by `setup-enhancement.ps1`. It runs on CPU and needs no network access.
@@ -61,7 +90,7 @@ CUDA 11.8 DLLs beside the executable. The CUDA build supports the GTX 1060;
 the first take on a new CUDA installation can be slower while the driver
 prepares kernels. CPU works without either GPU runtime.
 
-### Change the model, language or shortcut
+### Change the model, language or shortcuts
 
 In **Settings**, choose a model, then **Save changes**
 for an installed model or **Download & use** for a new one. Downloads are optional
@@ -82,7 +111,7 @@ also accepts a local whisper.cpp GGML `.bin` file; saved custom files stay in th
 picker. `faster-whisper` model directories use a different format.
 
 Leave **Language** as `auto` or enter a code such as `en`, `es` or `uk` to skip
-language detection. To rebind, click **Global shortcut**, press the new keys
+language detection. To rebind, click **Append shortcut** or **New dictation shortcut**, press the new keys
 (a single function key such as **F9** works), and save. Existing settings in
 `%APPDATA%\TrayDictate\settings.json` are preserved on upgrade.
 
@@ -90,8 +119,9 @@ Tray Dictate uses the default input in **Windows Settings → System → Sound �
 Input**. If Windows reports no microphone, connect or enable one there and try
 the shortcut again; restarting the app is unnecessary.
 
-The microphone is closed while idle. One background decoder shares the loaded
-weights between live drafts and the final pass, then releases them. Five-minute
+The microphone closes while idle unless the visible popup is waiting for voice
+activation. One background decoder shares the loaded weights between live
+drafts and final passes across consecutive takes, then releases them. Five-minute
 recordings finish automatically. Typing does not change
 the clipboard. If you switch windows or an editor does not accept simulated
 typing, the result is still available in the popup. Transcripts are kept in
@@ -126,7 +156,7 @@ idle memory. The speed results apply to this CPU and recording.
 
 ## Build
 
-Use stable Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools with
+Use Rust 1.95 or later for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools with
 the Windows SDK and CMake, and a Windows LLVM installation (`libclang.dll` is
 needed only at build time). Set `LIBCLANG_PATH` if LLVM is in a custom directory.
 For the portable package, install the x64 Vulkan SDK with a compatible `glslc`

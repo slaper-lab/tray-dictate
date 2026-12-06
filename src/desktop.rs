@@ -1,10 +1,15 @@
+mod history_window;
+
 use crate::{
     app::Event,
+    audio::WAVEFORM_BARS,
     enhancement::Stage,
     gpu, models,
-    settings::{DeepFilterSettings, Processor, Settings, Shortcut},
+    settings::{DeepFilterSettings, Processor, Settings, Shortcut, MAX_SILENCE_SECONDS},
 };
+use history_window::HistoryWindow;
 use std::{
+    cell::Cell,
     io,
     mem::size_of,
     os::windows::io::{FromRawHandle, OwnedHandle},
@@ -33,8 +38,8 @@ use windows_sys::{
                 Dialogs::*, InitCommonControlsEx, BST_CHECKED, DRAWITEMSTRUCT,
                 EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_LINESCROLL, EM_REPLACESEL,
                 EM_SETREADONLY, EM_SETSEL, HKM_GETHOTKEY, HKM_SETHOTKEY, ICC_HOTKEY_CLASS,
-                ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED,
-                PBM_SETPOS,
+                ICC_PROGRESS_CLASS, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, ODS_DISABLED,
+                ODS_FOCUS, ODS_SELECTED, PBM_SETPOS, UDM_SETPOS32, UDM_SETRANGE32,
             },
             Input::KeyboardAndMouse::*,
             Shell::*,
@@ -62,6 +67,12 @@ const ATTENUATION_LABEL: i32 = 116;
 const POST_BETA_LABEL: i32 = 117;
 const TRANSLATION_LANGUAGE: i32 = 118;
 const DEBUG_AUDIO: i32 = 119;
+const SETTINGS_HISTORY: i32 = 120;
+const NEW_PICKER: i32 = 121;
+const SILENCE_SECONDS: i32 = 122;
+const VOICE_ACTIVATION: i32 = 123;
+const ENABLE_HISTORY: i32 = 124;
+const SILENCE_SPINNER: i32 = 125;
 const PROCESSORS: [(i32, Processor); 3] = [
     (CPU, Processor::Cpu),
     (GPU, Processor::Vulkan),
@@ -83,7 +94,8 @@ const WHISPER_INPUT: i32 = 309;
 const STOP_AUDIO: i32 = 310;
 const REGENERATE: i32 = 311;
 const TRANSLATE: i32 = 312;
-const COMPOSER_BUTTONS: [i32; 4] = [ADD_VOICE, REGENERATE, TRANSLATE, COPY];
+const HISTORY: i32 = 314;
+const TRANSCRIPT_ACTIONS: [i32; 4] = [ADD_VOICE, REGENERATE, TRANSLATE, COPY];
 const COMPOSER_BACKGROUND: u32 = 0x00252424;
 const TEXT_BACKGROUND: u32 = 0x00302e2e;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
@@ -175,6 +187,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             CPU | GPU | CUDA if wp >> 16 == 0 => Event::ProcessorSelected,
             DEEP_FILTER | POST_FILTER if wp >> 16 == 0 => Event::EnhancementSelected,
             RECORD => Event::RecordFromSettings,
+            SETTINGS_HISTORY => Event::OpenHistory,
             IDCANCEL => Event::CloseSettings,
             _ => return 0,
         },
@@ -234,12 +247,35 @@ unsafe extern "system" fn caption_mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) 
     CallNextHookEx(null_mut(), code, wp, lp)
 }
 
+unsafe extern "system" fn caption_keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 && wp as u32 == WM_KEYDOWN {
+        let key = &*(lp as *const KBDLLHOOKSTRUCT);
+        if key.vkCode == u32::from(VK_ESCAPE) {
+            let hwnd = CAPTION_WINDOW.load(Ordering::Relaxed) as HWND;
+            let foreground = GetForegroundWindow();
+            if !hwnd.is_null()
+                && IsWindowVisible(hwnd) != 0
+                && IsIconic(hwnd) == 0
+                && !foreground.is_null()
+                && foreground != hwnd
+                && foreground == GetPropW(hwnd, w!("TrayDictate.CaptionForeground"))
+            {
+                // The editor owns keyboard focus while dictating; let it receive Esc too.
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), code, wp, lp)
+}
+
 fn caption_command(id: i32) -> Option<Event> {
     match id {
         COPY => Some(Event::Copy),
         ADD_VOICE => Some(Event::AddVoice),
         REGENERATE => Some(Event::Regenerate),
         TRANSLATE => Some(Event::Translate),
+        IDCANCEL => Some(Event::CloseCaption),
+        HISTORY => Some(Event::OpenHistory),
         STOP_AUDIO => Some(Event::StopAudio),
         ORIGINAL..=WHISPER_INPUT => Some(Event::PlayAudio(Stage::ALL[(id - ORIGINAL) as usize])),
         _ => None,
@@ -331,9 +367,9 @@ unsafe fn size_caption(hwnd: HWND) {
     let mut rect = RECT::default();
     let mut units = RECT {
         bottom: if caption_audio_expanded(hwnd) {
-            210
+            185
         } else {
-            141
+            123
         },
         ..Default::default()
     };
@@ -350,13 +386,6 @@ unsafe fn size_caption(hwnd: HWND) {
             units.bottom,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
-    }
-}
-
-unsafe fn minimize_caption(hwnd: HWND) {
-    if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
-        // Keep its shell entry so the caption can be restored from Alt+Tab.
-        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
     }
 }
 
@@ -431,23 +460,23 @@ unsafe fn draw_voice_meter(item: &DRAWITEMSTRUCT) {
     let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    SetDCBrushColor(dc, 0x00454242);
-    Ellipse(dc, rect.left, rect.top, rect.right, rect.bottom);
-    let level = GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) as i32;
-    let step = (width / 9).max(2);
     let center = (rect.top + rect.bottom) / 2;
-    SetDCBrushColor(dc, 0x00f6f4f4);
-    for (column, shape) in [2, 4, 5, 4, 2].into_iter().enumerate() {
-        let half = ((height * shape * (35 + level)) / 2000).max(2);
-        let x = (rect.left + rect.right) / 2 + (column as i32 - 2) * step;
+    let waveform =
+        GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) as *const Cell<[f32; WAVEFORM_BARS]>;
+    let bars = waveform.as_ref().map_or([0.0; WAVEFORM_BARS], Cell::get);
+    let step = width as f32 / WAVEFORM_BARS as f32;
+    for (column, level) in bars.into_iter().enumerate() {
+        let half = (1.0 + (height / 2 - 1).max(0) as f32 * level).round() as i32;
+        let x = rect.left + (column as f32 * step + step * 0.3) as i32;
+        SetDCBrushColor(dc, if half > 1 { 0x00d4d0cf } else { 0x005c5757 });
         RoundRect(
             dc,
             x,
             center - half,
-            x + (step / 2).max(2),
+            x + (step * 0.42).round() as i32,
             center + half,
-            4,
-            4,
+            3,
+            3,
         );
     }
     SelectObject(dc, old_pen);
@@ -477,15 +506,12 @@ unsafe extern "system" fn caption_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             draw_voice_meter(&*(lp as *const DRAWITEMSTRUCT));
             1
         }
-        WM_DRAWITEM
-            if COMPOSER_BUTTONS.contains(&(wp as i32))
-                || matches!(wp as i32, ORIGINAL..=STOP_AUDIO) =>
-        {
+        WM_DRAWITEM if caption_command(wp as i32).is_some() => {
             draw_caption_button(&*(lp as *const DRAWITEMSTRUCT));
             1
         }
         WM_SIZE if wp == SIZE_MINIMIZED as usize => {
-            KillTimer(hwnd, CAPTION_TIMER);
+            ShowWindow(hwnd, SW_HIDE);
             0
         }
         WM_SIZE => {
@@ -494,7 +520,7 @@ unsafe extern "system" fn caption_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             0
         }
         WM_ACTIVATE if wp as u16 != WA_INACTIVE as u16 && IsIconic(hwnd) == 0 => {
-            // Explicit activation from the shell makes the restored popup interactive.
+            // Once the editor is activated, a change of foreground hides the popup.
             SetPropW(hwnd, w!("TrayDictate.CaptionForeground"), hwnd);
             SetTimer(hwnd, CAPTION_TIMER, 150, None);
             0
@@ -511,7 +537,7 @@ unsafe extern "system" fn caption_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             } else if !foreground.is_null()
                 && foreground != GetPropW(hwnd, w!("TrayDictate.CaptionForeground"))
             {
-                minimize_caption(hwnd);
+                ShowWindow(hwnd, SW_HIDE);
             }
             1
         }
@@ -545,17 +571,12 @@ unsafe extern "system" fn caption_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             SetWindowLongPtrW(hwnd, DWLP_MSGRESULT as i32, response as isize);
             1
         }
-        WM_CLOSE | CLICK_AWAY => {
-            minimize_caption(hwnd);
+        CLICK_AWAY => {
+            ShowWindow(hwnd, SW_HIDE);
             1
         }
-        WM_COMMAND => match (wp & 0xffff) as i32 {
-            IDCANCEL => {
-                minimize_caption(hwnd);
-                1
-            }
-            id => caption_command(id).map_or(0, |event| queue(hwnd, event)),
-        },
+        WM_CLOSE => queue(hwnd, Event::CloseCaption),
+        WM_COMMAND => caption_command((wp & 0xffff) as i32).map_or(0, |event| queue(hwnd, event)),
         _ => 0,
     }
 }
@@ -575,10 +596,15 @@ fn enable(hwnd: HWND, id: i32, on: bool) {
 pub struct Window {
     hwnd: HWND,
     captions: HWND,
+    pub(crate) history: HistoryWindow,
     sender: Box<Sender<Event>>,
     model_choices: Vec<PathBuf>,
     heading_font: HFONT,
     mouse_hook: HHOOK,
+    keyboard_hook: HHOOK,
+    waveform: Box<Cell<[f32; WAVEFORM_BARS]>>,
+    meter_seconds: Cell<Option<usize>>,
+    history_enabled: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -594,7 +620,7 @@ impl Window {
         unsafe {
             let controls = INITCOMMONCONTROLSEX {
                 dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-                dwICC: ICC_HOTKEY_CLASS | ICC_PROGRESS_CLASS,
+                dwICC: ICC_HOTKEY_CLASS | ICC_PROGRESS_CLASS | ICC_UPDOWN_CLASS,
             };
             if InitCommonControlsEx(&controls) == 0 {
                 return Err("Cannot initialize the Windows shortcut picker.".into());
@@ -616,12 +642,25 @@ impl Window {
             let mut view = Self {
                 hwnd: create(100, Some(dialog_proc))?,
                 captions: null_mut(),
+                history: HistoryWindow::default(),
                 sender,
                 model_choices: Vec::new(),
                 heading_font: null_mut(),
                 mouse_hook: null_mut(),
+                keyboard_hook: null_mut(),
+                waveform: Box::new(Cell::new([0.0; WAVEFORM_BARS])),
+                meter_seconds: Cell::new(None),
+                history_enabled: Cell::new(true),
             };
             view.captions = create(300, Some(caption_proc))?;
+            view.history.hwnd = create(400, Some(history_window::proc))?;
+            SendDlgItemMessageW(
+                view.hwnd,
+                SILENCE_SPINNER,
+                UDM_SETRANGE32,
+                0,
+                MAX_SILENCE_SECONDS as isize,
+            );
             let icon = LoadIconW(module, resource(1));
             SendMessageW(view.captions, WM_SETICON, ICON_BIG as usize, icon as isize);
             SendMessageW(
@@ -636,17 +675,26 @@ impl Window {
                 1,
                 0,
             );
-            for id in COMPOSER_BUTTONS.into_iter().chain(ORIGINAL..=STOP_AUDIO) {
-                SetWindowSubclass(
-                    GetDlgItem(view.captions, id),
-                    Some(caption_button),
-                    id as usize,
-                    0,
-                );
+            let controls_font = SendMessageW(view.hwnd, WM_GETFONT, 0, 0) as HFONT;
+            for id in TRANSCRIPT_ACTIONS
+                .into_iter()
+                .chain([HISTORY, IDCANCEL])
+                .chain(ORIGINAL..=STOP_AUDIO)
+            {
+                let button = GetDlgItem(view.captions, id);
+                SetWindowSubclass(button, Some(caption_button), id as usize, 0);
+                SendMessageW(button, WM_SETFONT, controls_font as usize, 0);
             }
+            SetWindowLongPtrW(
+                GetDlgItem(view.captions, INPUT_LEVEL),
+                GWLP_USERDATA,
+                std::ptr::from_ref(view.waveform.as_ref()) as isize,
+            );
             view.reset_audio();
             CAPTION_WINDOW.store(view.captions as usize, Ordering::Relaxed);
             view.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(caption_mouse_hook), module, 0);
+            view.keyboard_hook =
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(caption_keyboard_hook), module, 0);
             SetWindowTextW(view.captions, w!("Tray Dictate transcript"));
             let font = SendMessageW(view.hwnd, WM_GETFONT, 0, 0) as HFONT;
             let mut heading = LOGFONTW::default();
@@ -695,11 +743,32 @@ impl Window {
                 -1 => Err(io::Error::last_os_error().to_string()),
                 0 => Ok(false),
                 _ => {
-                    let handled = [self.hwnd, self.captions].iter().any(|&hwnd| {
-                        IsWindowVisible(hwnd) != 0
-                            && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd) != 0)
-                            && IsDialogMessageW(hwnd, &msg) != 0
-                    });
+                    if msg.message == WM_KEYDOWN
+                        && (msg.hwnd == self.captions || IsChild(self.captions, msg.hwnd) != 0)
+                    {
+                        if msg.wParam == usize::from(VK_ESCAPE) {
+                            queue(self.captions, Event::CloseCaption);
+                            return Ok(true);
+                        }
+                        if msg.wParam == usize::from(b'S')
+                            && GetKeyState(i32::from(VK_CONTROL)) < 0
+                            && self.history_enabled.get()
+                            && IsWindowEnabled(GetDlgItem(self.captions, COPY)) != 0
+                        {
+                            if msg.lParam & (1 << 30) == 0 {
+                                queue(self.captions, Event::SaveTranscript);
+                            }
+                            return Ok(true);
+                        }
+                    }
+                    let handled =
+                        [self.hwnd, self.captions, self.history.hwnd]
+                            .iter()
+                            .any(|&hwnd| {
+                                IsWindowVisible(hwnd) != 0
+                                    && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd) != 0)
+                                    && IsDialogMessageW(hwnd, &msg) != 0
+                            });
                     if !handled {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
@@ -794,7 +863,7 @@ impl Window {
                 if phase == Icon::Recording {
                     w!("Finish dictation")
                 } else {
-                    w!("Start dictation")
+                    w!("New dictation")
                 },
             );
             AppendMenuW(
@@ -806,7 +875,16 @@ impl Window {
             if has_audio {
                 AppendMenuW(menu, MF_STRING, 6, w!("Debug audio..."));
             }
-            AppendMenuW(menu, MF_STRING, 7, w!("Open history"));
+            AppendMenuW(
+                menu,
+                if self.history_enabled.get() {
+                    MF_STRING
+                } else {
+                    MF_GRAYED
+                },
+                7,
+                w!("Open history"),
+            );
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, 3, w!("Quit"));
             let mut pos = POINT::default();
@@ -885,19 +963,28 @@ impl Window {
         }
         self.select_model(&settings.model);
         unsafe {
+            for (id, shortcut) in [
+                (PICKER, Some(settings.shortcut)),
+                (NEW_PICKER, settings.new_shortcut),
+            ] {
+                let value = shortcut.map_or(0, |key| usize::from(key.0));
+                SendDlgItemMessageW(self.hwnd, id, HKM_SETHOTKEY, value, 0);
+            }
+            SetDlgItemTextW(self.hwnd, LANGUAGE, wide(&settings.language).as_ptr());
             SendDlgItemMessageW(
                 self.hwnd,
-                PICKER,
-                HKM_SETHOTKEY,
-                settings.shortcut.0 as usize,
+                SILENCE_SPINNER,
+                UDM_SETPOS32,
                 0,
+                settings.silence_seconds as isize,
             );
-            SetDlgItemTextW(self.hwnd, LANGUAGE, wide(&settings.language).as_ptr());
             for (id, selected) in [
                 (DEEP_FILTER, settings.deep_filter_enabled()),
                 (GTCRN, settings.neural_denoiser),
                 (POST_FILTER, settings.deep_filter.post_filter),
                 (DEBUG_AUDIO, settings.debug_audio),
+                (VOICE_ACTIVATION, settings.voice_activation),
+                (ENABLE_HISTORY, settings.history_enabled),
             ] {
                 SendDlgItemMessageW(self.hwnd, id, BM_SETCHECK, usize::from(selected), 0);
             }
@@ -1047,7 +1134,6 @@ impl Window {
     }
 
     pub fn read_settings(&self, original: &Settings) -> Result<Settings, String> {
-        let key = unsafe { SendDlgItemMessageW(self.hwnd, PICKER, HKM_GETHOTKEY, 0, 0) };
         let model = self
             .selection()
             .ok_or("Select a transcription model.")?
@@ -1079,8 +1165,16 @@ impl Window {
                     .map_err(|_| "DeepFilterNet post-filter strength must be between 0 and 1.")?;
             }
         }
+        let silence_seconds = Self::field(self.hwnd, SILENCE_SECONDS)
+            .trim()
+            .parse()
+            .map_err(|_| "Enter the silence timeout in whole seconds (0 turns it off).")?;
         Ok(Settings {
-            shortcut: Shortcut(key as u16),
+            shortcut: self.read_shortcut(PICKER).unwrap_or(Shortcut(0)),
+            new_shortcut: self.read_shortcut(NEW_PICKER),
+            silence_seconds,
+            voice_activation: self.checked(VOICE_ACTIVATION),
+            history_enabled: self.checked(ENABLE_HISTORY),
             model,
             custom_models,
             language: Self::field(self.hwnd, LANGUAGE).trim().to_lowercase(),
@@ -1092,6 +1186,11 @@ impl Window {
                 .trim()
                 .to_lowercase(),
         })
+    }
+
+    fn read_shortcut(&self, control: i32) -> Option<Shortcut> {
+        let key = unsafe { SendDlgItemMessageW(self.hwnd, control, HKM_GETHOTKEY, 0, 0) } as u16;
+        (key & 0xff != 0).then_some(Shortcut(key))
     }
 
     fn checked(&self, id: i32) -> bool {
@@ -1214,10 +1313,10 @@ impl Window {
         }
     }
 
-    pub fn status(&self, icon: Icon, status: &str, downloading: bool) {
+    pub fn status(&self, icon: Icon, status: &str, downloading: bool, meter_active: bool) {
         set_text(self.hwnd, STATUS, status);
         let record = match icon {
-            Icon::Ready => "Start dictation",
+            Icon::Ready => "New dictation",
             Icon::Recording => "Finish dictation",
             Icon::Working => "Finishing...",
         };
@@ -1225,6 +1324,11 @@ impl Window {
         enable(self.hwnd, RECORD, icon != Icon::Working && !downloading);
         for id in [
             PICKER,
+            NEW_PICKER,
+            SILENCE_SECONDS,
+            SILENCE_SPINNER,
+            VOICE_ACTIVATION,
+            ENABLE_HISTORY,
             MODEL,
             BROWSE,
             LANGUAGE,
@@ -1241,12 +1345,13 @@ impl Window {
         }
         self.enhancement_controls();
         unsafe {
-            if icon == Icon::Recording {
-                SetTimer(self.hwnd, METER_TIMER, 250, None);
+            if meter_active {
+                SetTimer(self.hwnd, METER_TIMER, 30, None);
             } else {
                 KillTimer(self.hwnd, METER_TIMER);
                 let meter = GetDlgItem(self.captions, INPUT_LEVEL);
-                SetWindowLongPtrW(meter, GWLP_USERDATA, 0);
+                self.waveform.set([0.0; WAVEFORM_BARS]);
+                self.meter_seconds.set(None);
                 InvalidateRect(meter, null(), 0);
             }
             let image = LoadIconW(GetModuleHandleW(null()), resource(icon as u16));
@@ -1254,16 +1359,16 @@ impl Window {
         }
     }
 
-    pub fn meter(&self, seconds: usize, level: u32, shortcut: &str) {
+    pub fn meter(&self, seconds: usize, waveform: [f32; WAVEFORM_BARS], title: &str) {
+        self.waveform.set(waveform);
         unsafe {
             let meter = GetDlgItem(self.captions, INPUT_LEVEL);
-            SetWindowLongPtrW(meter, GWLP_USERDATA, level as isize);
             InvalidateRect(meter, null(), 0);
         }
-        let time = format!("{}:{:02}", seconds / 60, seconds % 60);
-        self.caption_title(&format!(
-            "Listening   ·   {time}   ·   {shortcut} to finish"
-        ));
+        if self.meter_seconds.replace(Some(seconds)) != Some(seconds) {
+            let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+            self.caption_title(&format!("{title}   ·   {time}"));
+        }
     }
 
     pub fn caption_text(&self, text: &str, copyable: bool, finished: bool) {
@@ -1281,9 +1386,10 @@ impl Window {
     }
 
     pub fn caption_editable(&self, editable: bool) {
-        for button in COMPOSER_BUTTONS {
+        for button in TRANSCRIPT_ACTIONS {
             enable(self.captions, button, editable);
         }
+        set_text(self.captions, ADD_VOICE, "&Add voice");
         unsafe {
             let edit = GetDlgItem(self.captions, CAPTION_TEXT);
             SendMessageW(edit, EM_SETREADONLY, usize::from(!editable), 0);
@@ -1299,6 +1405,11 @@ impl Window {
                 },
             );
         }
+    }
+
+    pub fn caption_recording(&self) {
+        set_text(self.captions, ADD_VOICE, "&Finish");
+        enable(self.captions, ADD_VOICE, true);
     }
 
     pub fn caption_value(&self) -> String {
@@ -1321,6 +1432,57 @@ impl Window {
         unsafe {
             ShowWindow(self.captions, SW_HIDE);
         }
+    }
+
+    pub fn set_history_enabled(&self, enabled: bool) {
+        if self.history_enabled.replace(enabled) == enabled {
+            return;
+        }
+        enable(self.hwnd, SETTINGS_HISTORY, enabled);
+        enable(self.captions, HISTORY, enabled);
+        if !enabled {
+            self.history.hide();
+        }
+    }
+
+    pub fn show_history(&mut self) -> Result<(), String> {
+        self.history.show()?;
+        self.close_caption();
+        Ok(())
+    }
+
+    pub fn caption_visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.captions) != 0 && IsIconic(self.captions) == 0 }
+    }
+
+    pub fn caption_exposed(&self) -> bool {
+        unsafe {
+            let hwnd = self.captions;
+            let mut rect = RECT::default();
+            if !self.caption_visible() || GetWindowRect(hwnd, &mut rect) == 0 {
+                return false;
+            }
+
+            // Test the center and four points inside the rounded corners.
+            // An overlapping window need not have keyboard focus to cover the popup.
+            let width = rect.right - rect.left;
+            let height = rect.bottom - rect.top;
+            [(2, 2), (1, 1), (3, 1), (1, 3), (3, 3)]
+                .into_iter()
+                .any(|(x, y)| {
+                    let hit = WindowFromPoint(POINT {
+                        x: rect.left + width * x / 4,
+                        y: rect.top + height * y / 4,
+                    });
+                    hit == hwnd || IsChild(hwnd, hit) != 0
+                })
+        }
+    }
+
+    pub fn voice_activation_blocked(&self) -> bool {
+        self.settings_visible()
+            || self.history.visible()
+            || unsafe { caption_audio_expanded(self.captions) }
     }
 
     pub fn show_caption(&self, target: usize) {
@@ -1429,8 +1591,10 @@ impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             CAPTION_WINDOW.store(0, Ordering::Relaxed);
-            if !self.mouse_hook.is_null() {
-                UnhookWindowsHookEx(self.mouse_hook);
+            for hook in [self.mouse_hook, self.keyboard_hook] {
+                if !hook.is_null() {
+                    UnhookWindowsHookEx(hook);
+                }
             }
             Shell_NotifyIconW(NIM_DELETE, &self.tray_data());
             if !self.captions.is_null() {

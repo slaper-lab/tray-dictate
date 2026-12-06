@@ -1,19 +1,27 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Serialize)]
-struct Entry<'a> {
-    time: u64,
-    action: &'a str,
-    language: &'a str,
-    text: &'a str,
+#[derive(Deserialize, Serialize)]
+pub struct Entry<T = String> {
+    pub time: u64,
+    pub action: T,
+    pub language: T,
+    pub text: T,
+}
+
+impl Entry {
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || [&self.text, &self.action, &self.language]
+                .iter()
+                .any(|field| field.to_lowercase().contains(query))
+    }
 }
 
 pub fn file() -> Result<PathBuf, String> {
@@ -50,19 +58,30 @@ fn append_to(path: &Path, action: &str, language: &str, text: &str) -> Result<()
         .map_err(|e| format!("Cannot save history to {}: {e}", path.display()))
 }
 
-pub fn open() -> Result<(), String> {
+pub fn read() -> Result<(Vec<Entry>, usize), String> {
     let path = file()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Cannot open history: {e}"))?;
+    read_from(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))
+}
+
+fn read_from(path: &Path) -> io::Result<(Vec<Entry>, usize)> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+        Err(e) => return Err(e),
+    };
+    let mut entries = Vec::new();
+    let mut skipped = 0;
+    for line in BufReader::new(file).split(b'\n') {
+        let line = line?;
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice(&line) {
+            Ok(entry) => entries.push(entry),
+            Err(_) => skipped += 1,
+        }
     }
-    if !path.exists() {
-        fs::write(&path, b"").map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
-    }
-    Command::new("notepad.exe")
-        .arg(&path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Cannot open {}: {e}", path.display()))
+    Ok((entries, skipped))
 }
 
 #[cfg(test)]
@@ -85,5 +104,26 @@ mod tests {
         assert_eq!(lines[0]["text"], "Quote \"this\"\nand a new line");
         assert_eq!(lines[1]["language"], "ru");
         assert!(lines[1]["time"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn reads_old_entries_and_skips_a_bad_line_without_hiding_other_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        assert!(read_from(&path).unwrap().0.is_empty());
+        append_to(&path, "dictation", "en", "First line\nSecond line").unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"\xffbad line\n")
+            .unwrap();
+        append_to(&path, "saved", "ru", "Поезд отправляется.").unwrap();
+        let (entries, skipped) = read_from(&path).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(entries[0].text, "First line\nSecond line");
+        assert!(entries[1].matches("поезд"));
+        assert!(entries[1].matches("saved"));
+        assert!(!entries[0].matches("поезд"));
     }
 }

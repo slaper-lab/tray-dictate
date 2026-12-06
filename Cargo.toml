@@ -1,11 +1,12 @@
 [package]
 name = "tray-dictate"
-version = "0.6.0"
+version = "0.8.2"
 edition = "2021"
 description = "Offline dictation with a configurable Windows hotkey"
 
 [dependencies]
 cpal = "0.18.2"
+earshot = "2"
 hound = "3.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,6 +27,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",

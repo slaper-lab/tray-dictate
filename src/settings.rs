@@ -6,6 +6,15 @@ use windows_sys::Win32::UI::{
 };
 
 pub const DEFAULT_MODEL: &str = "ggml-base-q5_1.bin";
+pub const DEFAULT_NEW_SHORTCUT: Shortcut =
+    Shortcut(((HOTKEYF_CONTROL | HOTKEYF_ALT | HOTKEYF_SHIFT) << 8) as u16 | VK_SPACE);
+pub const MAX_SILENCE_SECONDS: u16 = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dictation {
+    Append,
+    New,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -32,6 +41,10 @@ impl Processor {
 pub struct Shortcut(pub u16);
 
 impl Shortcut {
+    pub fn same_keys(self, other: Self) -> bool {
+        self.key() == other.key() && self.modifiers() == other.modifiers()
+    }
+
     pub fn key(self) -> u32 {
         u32::from(self.0 & 0xff)
     }
@@ -113,6 +126,11 @@ impl Default for DeepFilterSettings {
 #[serde(default)]
 pub struct Settings {
     pub shortcut: Shortcut,
+    #[serde(default)]
+    pub new_shortcut: Option<Shortcut>,
+    pub silence_seconds: u16,
+    pub voice_activation: bool,
+    pub history_enabled: bool,
     pub model: PathBuf,
     pub language: String,
     pub processor: Processor,
@@ -128,6 +146,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             shortcut: Shortcut(((HOTKEYF_CONTROL | HOTKEYF_ALT) << 8) as u16 | VK_SPACE),
+            new_shortcut: Some(DEFAULT_NEW_SHORTCUT),
+            silence_seconds: 5,
+            voice_activation: false,
+            history_enabled: true,
             model: DEFAULT_MODEL.into(),
             language: "auto".into(),
             processor: Processor::Cpu,
@@ -155,14 +177,35 @@ impl Settings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
         };
-        let settings: Self = serde_json::from_slice(&bytes)
+        let settings = Self::decode(&bytes)
             .map_err(|e| format!("Invalid settings in {}: {e}", path.display()))?;
         settings.validate()?;
         Ok(settings)
     }
 
+    fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let profile: serde_json::Value = serde_json::from_slice(bytes)?;
+        let legacy = profile.get("new_shortcut").is_none();
+        let mut settings: Self = serde_json::from_value(profile)?;
+        if legacy && !settings.shortcut.same_keys(DEFAULT_NEW_SHORTCUT) {
+            settings.new_shortcut = Some(DEFAULT_NEW_SHORTCUT);
+        }
+        Ok(settings)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.shortcut.validate()?;
+        if let Some(shortcut) = self.new_shortcut {
+            shortcut.validate()?;
+            if self.shortcut.same_keys(shortcut) {
+                return Err("Choose different shortcuts for Append and New dictation.".into());
+            }
+        }
+        if self.silence_seconds > MAX_SILENCE_SECONDS {
+            return Err(format!(
+                "Stop after silence must be between 0 and {MAX_SILENCE_SECONDS} seconds."
+            ));
+        }
         if self.language != "auto"
             && (self.language.contains('\0') || whisper_rs::get_lang_id(&self.language).is_none())
         {
@@ -187,6 +230,15 @@ impl Settings {
         self.deep_filter.enabled.unwrap_or(self.neural_denoiser)
     }
 
+    pub fn shortcuts(&self) -> impl Iterator<Item = (Dictation, Shortcut)> {
+        [
+            (Dictation::Append, Some(self.shortcut)),
+            (Dictation::New, self.new_shortcut),
+        ]
+        .into_iter()
+        .filter_map(|(action, shortcut)| shortcut.map(|shortcut| (action, shortcut)))
+    }
+
     pub fn model_path(&self) -> Result<PathBuf, String> {
         crate::models::resolve(&self.model)
     }
@@ -208,10 +260,12 @@ mod tests {
 
     #[test]
     fn legacy_settings_keep_their_shortcut_and_use_cpu() {
-        let old = r#"{"shortcut":120,"model":"custom.bin","language":"uk"}"#;
-        let mut settings: Settings = serde_json::from_str(old).unwrap();
+        let old = br#"{"shortcut":120,"model":"custom.bin","language":"uk"}"#;
+        let mut settings = Settings::decode(old).unwrap();
         assert_eq!(settings.processor, Processor::Cpu);
         assert_eq!(settings.shortcut, Shortcut(VK_F9));
+        assert_eq!(settings.new_shortcut, Some(DEFAULT_NEW_SHORTCUT));
+        assert!(settings.history_enabled);
         settings.processor = serde_json::from_str("\"gpu\"").unwrap();
         assert_eq!(settings.processor, Processor::Vulkan);
         let saved: Settings =
@@ -219,6 +273,20 @@ mod tests {
         assert_eq!(saved.processor, Processor::Vulkan);
         assert_eq!(saved.model, PathBuf::from("custom.bin"));
         assert_eq!(saved.language, "uk");
+    }
+
+    #[test]
+    fn new_shortcut_migration_does_not_take_the_existing_append_keys() {
+        let old = format!(r#"{{"shortcut":{}}}"#, DEFAULT_NEW_SHORTCUT.0);
+        let settings = Settings::decode(old.as_bytes()).unwrap();
+        assert_eq!(settings.shortcut, DEFAULT_NEW_SHORTCUT);
+        assert_eq!(settings.new_shortcut, None);
+        assert!(settings.validate().is_ok());
+
+        let settings =
+            Settings::decode(br#"{"new_shortcut":null,"history_enabled":false}"#).unwrap();
+        assert_eq!(settings.new_shortcut, None);
+        assert!(!settings.history_enabled);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
-struct Decoder<'a> {
+pub(crate) struct Decoder<'a> {
     context: WhisperContext,
     state: Option<WhisperState>,
     final_params: FullParams<'a, 'static>,
@@ -166,6 +166,14 @@ impl<'a> Decoder<'a> {
         }
         Ok((text, language.to_owned()))
     }
+
+    fn reset_preview(&mut self, language: &'a str) {
+        self.state.take();
+        self.detect_preview_language = language == "auto" && self.context.is_multilingual();
+        if self.detect_preview_language {
+            self.preview_params.set_language(None);
+        }
+    }
 }
 
 unsafe extern "C" fn abort_preview(data: *mut c_void) -> bool {
@@ -238,11 +246,11 @@ pub enum Update {
     Audio(StageAudio),
 }
 
-pub struct Request<'a> {
+pub struct Request<'a, 'b> {
     pub model: &'a Path,
     pub language: &'a str,
     pub processor: Processor,
-    pub context: &'a str,
+    pub context: &'b str,
     pub debug_audio: bool,
 }
 
@@ -253,7 +261,7 @@ pub struct Transcript {
     pub samples: Arc<Vec<f32>>,
 }
 
-pub fn regenerate(request: Request<'_>, samples: Arc<Vec<f32>>) -> Result<Transcript, String> {
+pub fn regenerate(request: Request<'_, '_>, samples: Arc<Vec<f32>>) -> Result<Transcript, String> {
     let mut decoder = Decoder::open(request.model, request.language, request.processor, true)?;
     final_transcript(&mut decoder, samples, request.context)
 }
@@ -275,8 +283,19 @@ fn final_transcript(
     }
 }
 
-pub fn listen(
-    request: Request<'_>,
+#[cfg(test)]
+fn listen(
+    request: Request<'_, '_>,
+    feed: &AudioFeed,
+    enhancement: Option<(&Tools, &AtomicBool)>,
+    update: impl FnMut(Update),
+) -> Result<Transcript, String> {
+    listen_reusing(request, &mut None, feed, enhancement, update)
+}
+
+pub(crate) fn listen_reusing<'a>(
+    request: Request<'a, '_>,
+    decoder: &mut Option<Decoder<'a>>,
     feed: &AudioFeed,
     enhancement: Option<(&Tools, &AtomicBool)>,
     mut update: impl FnMut(Update),
@@ -288,7 +307,9 @@ pub fn listen(
         context,
         debug_audio,
     } = request;
-    let mut decoder = None;
+    if let Some(decoder) = decoder.as_mut() {
+        decoder.reset_preview(language);
+    }
     let mut committed = String::new();
     let mut displayed = String::new();
     let mut last_phrase = String::new();
@@ -320,7 +341,7 @@ pub fn listen(
         let draft = (|| {
             let pcm = clip.resample(RATE)?.samples;
             if decoder.is_none() {
-                decoder = Some(Decoder::open(model, language, processor, false)?);
+                *decoder = Some(Decoder::open(model, language, processor, false)?);
             }
             let prompt = if committed.is_empty() {
                 context
@@ -373,7 +394,7 @@ pub fn listen(
     }
     let input = if let Some((tools, canceled)) = enhancement {
         // Release the preview state before running the enhancement utilities.
-        if let Some(decoder) = &mut decoder {
+        if let Some(decoder) = decoder.as_mut() {
             decoder.state.take();
         }
         tools.process(original, canceled, debug_audio, |progress| {
@@ -390,11 +411,13 @@ pub fn listen(
         update(Update::Audio(StageAudio::new(Stage::Whisper, &input)?));
     }
     update(Update::Processing("Whisper"));
-    let mut decoder = match decoder {
-        Some(decoder) => decoder,
-        None => Decoder::open(model, language, processor, false)?,
-    };
-    final_transcript(&mut decoder, Arc::new(input.samples), context)
+    if decoder.is_none() {
+        *decoder = Some(Decoder::open(model, language, processor, false)?);
+    }
+    let decoder = decoder.as_mut().unwrap();
+    let result = final_transcript(decoder, Arc::new(input.samples), context);
+    decoder.state.take();
+    result
 }
 
 #[cfg(test)]

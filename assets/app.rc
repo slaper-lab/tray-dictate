@@ -6,62 +6,91 @@
 3 ICON "working.ico"
 1 RT_MANIFEST "app.manifest"
 
-100 DIALOGEX 0, 0, 325, 381
+100 DIALOGEX 0, 0, 325, 415
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOOLWINDOW
 CAPTION "Tray Dictate settings"
 FONT 9, "Segoe UI"
 BEGIN
     ICON        1, 201, 10, 7, 16, 16, SS_ICON | SS_CENTERIMAGE
     LTEXT       "Ready", 202, 33, 10, 277, 13, SS_NOPREFIX | SS_ENDELLIPSIS
-    GROUPBOX    "Transcription model", -1, 8, 29, 309, 76
-    LTEXT       "Choose a &model, or open a local whisper.cpp file:", -1, 17, 41, 285, 11
-    COMBOBOX    102, 17, 54, 221, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON  "&Browse...", 103, 243, 53, 64, 16
-    LTEXT       "", 105, 17, 75, 290, 17, SS_NOPREFIX
-    CONTROL     "", 106, "msctls_progress32", WS_CHILD, 17, 94, 290, 5
-    GROUPBOX    "Transcription processor", -1, 8, 109, 309, 56
-    AUTORADIOBUTTON "&CPU", 107, 17, 122, 55, 12, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "&GPU (Vulkan)", 108, 84, 122, 104, 12
-    AUTORADIOBUTTON "NVIDIA C&UDA", 111, 187, 122, 107, 12
-    LTEXT       "", 109, 17, 140, 289, 20, SS_NOPREFIX | WS_GROUP
-    GROUPBOX    "Dictation", -1, 8, 170, 309, 52
-    LTEXT       "Global &shortcut", -1, 17, 182, 136, 11
-    CONTROL     "", 101, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 17, 196, 142, 17
-    LTEXT       "&Language (auto, en, es, ...)", -1, 171, 182, 137, 11
-    EDITTEXT    104, 171, 196, 136, 17, ES_AUTOHSCROLL
-    GROUPBOX    "Audio enhancement", -1, 8, 227, 309, 86
-    AUTOCHECKBOX "&DeepFilterNet (noise reduction)", 110, 17, 240, 162, 12, WS_TABSTOP
-    AUTOCHECKBOX "&GTCRN (neural denoiser)", 112, 179, 240, 128, 12, WS_TABSTOP
-    LTEXT       "Noise reduction limit (dB):", 116, 17, 261, 89, 12
-    EDITTEXT    113, 107, 258, 31, 16, ES_NUMBER | ES_AUTOHSCROLL
-    AUTOCHECKBOX "&Post-filter", 114, 156, 260, 59, 12, WS_TABSTOP
-    LTEXT       "Strength:", 117, 223, 261, 33, 12
-    EDITTEXT    115, 257, 258, 50, 16, ES_AUTOHSCROLL
-    LTEXT       "Lower dB preserves more of your voice (0 to 100). Try 20 dB with Post-filter off.", -1, 17, 282, 290, 20
-    LTEXT       "Translate &to (language code):", -1, 17, 325, 112, 12
-    EDITTEXT    118, 130, 322, 39, 16, ES_AUTOHSCROLL
-    AUTOCHECKBOX "&Debug audio playback", 119, 180, 324, 127, 12, WS_TABSTOP
-    PUSHBUTTON  "Start dictation", 205, 8, 354, 85, 19
-    DEFPUSHBUTTON "&Save", IDOK, 142, 354, 96, 19
-    PUSHBUTTON  "Cancel", IDCANCEL, 243, 354, 74, 19
+    GROUPBOX    "Dictation", -1, 8, 29, 309, 75
+    LTEXT       "&Append shortcut", -1, 17, 41, 93, 11
+    CONTROL     "", 101, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 17, 55, 93, 17
+    LTEXT       "&New dictation shortcut", -1, 115, 41, 94, 11
+    CONTROL     "", 121, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 115, 55, 94, 17
+    LTEXT       "&Language (auto, en, es)", -1, 214, 41, 93, 11
+    EDITTEXT    104, 214, 55, 93, 17, ES_AUTOHSCROLL
+    LTEXT       "Auto-stop after s&ilence:", -1, 17, 82, 82, 12
+    EDITTEXT    122, 101, 79, 36, 17, ES_NUMBER | ES_AUTOHSCROLL
+    CONTROL     "", 125, "msctls_updown32", UDS_AUTOBUDDY | UDS_ALIGNRIGHT | UDS_SETBUDDYINT | UDS_ARROWKEYS, 127, 79, 10, 17
+    LTEXT       "seconds (0 = off)", -1, 141, 82, 60, 12
+    AUTOCHECKBOX "Voice activation in &popup", 123, 205, 82, 102, 12, WS_TABSTOP
+    GROUPBOX    "Transcription model", -1, 8, 109, 309, 76
+    LTEXT       "Choose a &model, or open a local whisper.cpp file:", -1, 17, 121, 285, 11
+    COMBOBOX    102, 17, 134, 221, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON  "&Browse...", 103, 243, 133, 64, 16
+    LTEXT       "", 105, 17, 155, 290, 17, SS_NOPREFIX
+    CONTROL     "", 106, "msctls_progress32", WS_CHILD, 17, 174, 290, 5
+    GROUPBOX    "Transcription processor", -1, 8, 189, 309, 56
+    AUTORADIOBUTTON "&CPU", 107, 17, 202, 55, 12, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&GPU (Vulkan)", 108, 84, 202, 104, 12
+    AUTORADIOBUTTON "NVIDIA C&UDA", 111, 187, 202, 107, 12
+    LTEXT       "", 109, 17, 220, 289, 20, SS_NOPREFIX | WS_GROUP
+    GROUPBOX    "Audio enhancement", -1, 8, 250, 309, 86
+    AUTOCHECKBOX "&DeepFilterNet (noise reduction)", 110, 17, 263, 162, 12, WS_TABSTOP
+    AUTOCHECKBOX "&GTCRN (neural denoiser)", 112, 179, 263, 128, 12, WS_TABSTOP
+    LTEXT       "Noise reduction limit (dB):", 116, 17, 284, 89, 12
+    EDITTEXT    113, 107, 281, 31, 16, ES_NUMBER | ES_AUTOHSCROLL
+    AUTOCHECKBOX "Post-&filter", 114, 156, 283, 59, 12, WS_TABSTOP
+    LTEXT       "Strength:", 117, 223, 284, 33, 12
+    EDITTEXT    115, 257, 281, 50, 16, ES_AUTOHSCROLL
+    LTEXT       "Lower dB preserves more of your voice (0 to 100). Try 20 dB with Post-filter off.", -1, 17, 305, 290, 20
+    LTEXT       "Translate &to (language code):", -1, 17, 348, 112, 12
+    EDITTEXT    118, 130, 345, 39, 16, ES_AUTOHSCROLL
+    AUTOCHECKBOX "&Debug audio playback", 119, 180, 347, 127, 12, WS_TABSTOP
+    AUTOCHECKBOX "&Enable transcript history", 124, 17, 369, 200, 12, WS_TABSTOP
+    PUSHBUTTON  "New dictation", 205, 8, 389, 73, 19
+    PUSHBUTTON  "Histor&y", 120, 86, 389, 49, 19
+    DEFPUSHBUTTON "&Save", IDOK, 142, 389, 96, 19
+    PUSHBUTTON  "Cancel", IDCANCEL, 243, 389, 74, 19
 END
 
-300 DIALOGEX 0, 0, 362, 210
+400 DIALOGEX 0, 0, 460, 244
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOOLWINDOW
+CAPTION "Tray Dictate history"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT       "&Search history:", -1, 10, 12, 63, 12
+    EDITTEXT    401, 76, 9, 374, 17, ES_AUTOHSCROLL
+    LTEXT       "Entries", -1, 10, 34, 210, 12
+    LTEXT       "Transcript", -1, 230, 34, 220, 12
+    LISTBOX     402, 10, 48, 210, 159, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL | WS_TABSTOP
+    EDITTEXT    404, 230, 48, 220, 159, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    LTEXT       "", 403, 10, 221, 277, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    PUSHBUTTON  "&Copy transcript", 405, 295, 218, 88, 17, WS_DISABLED
+    DEFPUSHBUTTON "Close", IDCANCEL, 390, 218, 60, 17
+END
+
+300 DIALOGEX 0, 0, 328, 185
 STYLE DS_SETFONT | WS_POPUP
-EXSTYLE WS_EX_APPWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED
+EXSTYLE WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED
 FONT 11, "Segoe UI"
 BEGIN
-    CONTROL     "", 209, "Static", SS_OWNERDRAW, 12, 8, 27, 27
-    LTEXT       "Voice input", 301, 47, 14, 299, 17, SS_NOPREFIX | SS_ENDELLIPSIS
-    CONTROL     "", 302, "EDIT", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_WANTRETURN, 17, 42, 327, 57
-    CONTROL     "&Add voice", 304, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 12, 110, 72, 22
-    CONTROL     "&Regenerate", 311, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 91, 110, 85, 22
-    CONTROL     "&Translate", 312, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 184, 110, 74, 22
-    CONTROL     "&Copy", 303, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 276, 110, 74, 22
-    LTEXT       "", 305, 14, 147, 334, 15, SS_NOPREFIX | SS_ENDELLIPSIS
-    CONTROL     "&Original", 306, "Button", BS_OWNERDRAW | WS_TABSTOP, 12, 165, 105, 18
-    CONTROL     "&DeepFilterNet", 307, "Button", BS_OWNERDRAW | WS_TABSTOP, 126, 165, 109, 18
-    CONTROL     "&GTCRN", 308, "Button", BS_OWNERDRAW | WS_TABSTOP, 244, 165, 106, 18
-    CONTROL     "&Whisper input", 309, "Button", BS_OWNERDRAW | WS_TABSTOP, 12, 187, 105, 18
-    CONTROL     "&Stop audio", 310, "Button", BS_OWNERDRAW | WS_TABSTOP, 244, 187, 106, 18
+    LTEXT       "Voice input", 301, 12, 8, 267, 14, SS_NOPREFIX | SS_ENDELLIPSIS
+    CONTROL     "Esc", IDCANCEL, "Button", BS_OWNERDRAW | WS_TABSTOP, 284, 6, 32, 15
+    CONTROL     "", 209, "Static", SS_OWNERDRAW, 12, 23, 304, 11
+    CONTROL     "", 302, "EDIT", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_WANTRETURN, 12, 38, 304, 57
+    CONTROL     "&Add voice", 304, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 12, 101, 49, 15
+    CONTROL     "&Regenerate", 311, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 65, 101, 61, 15
+    CONTROL     "&Translate", 312, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 130, 101, 48, 15
+    CONTROL     "Histor&y", 314, "Button", BS_OWNERDRAW | WS_TABSTOP, 182, 101, 44, 15
+    CONTROL     "&Copy", 303, "Button", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, 271, 101, 45, 15
+    LTEXT       "", 305, 12, 128, 304, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    CONTROL     "&Original", 306, "Button", BS_OWNERDRAW | WS_TABSTOP, 12, 144, 96, 15
+    CONTROL     "&DeepFilterNet", 307, "Button", BS_OWNERDRAW | WS_TABSTOP, 116, 144, 96, 15
+    CONTROL     "&GTCRN", 308, "Button", BS_OWNERDRAW | WS_TABSTOP, 220, 144, 96, 15
+    CONTROL     "&Whisper input", 309, "Button", BS_OWNERDRAW | WS_TABSTOP, 12, 163, 96, 15
+    CONTROL     "&Stop audio", 310, "Button", BS_OWNERDRAW | WS_TABSTOP, 220, 163, 96, 15
 END
